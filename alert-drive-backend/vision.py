@@ -7,7 +7,6 @@ mp_face_mesh = mp.solutions.face_mesh
 
 
 def _dist(p1, p2):
-    # ✅ correct 2D distance between two landmark points
     return math.dist((p1.x, p1.y), (p2.x, p2.y))
 
 
@@ -19,16 +18,31 @@ class DrowsinessDetector:
             min_detection_confidence=0.5,
             min_tracking_confidence=0.5,
         )
-        self.cap = cv2.VideoCapture(0)
 
-        # Set resolution (helps smoothness)
+        # 🔧 FIX 1: macOS camera backend + index
+        self.cap = cv2.VideoCapture(1, cv2.CAP_AVFOUNDATION)
+        time.sleep(1)  # 🔧 FIX 2: camera warm-up
+
+        # 🔧 FIX 3: fallback if index 1 fails
+        if not self.cap.isOpened():
+            print("⚠️ Camera index 1 failed, trying index 0...")
+            self.cap = cv2.VideoCapture(0, cv2.CAP_AVFOUNDATION)
+            time.sleep(1)
+
+        # 🔧 FIX 4: hard failure check
+        if not self.cap.isOpened():
+            raise RuntimeError("❌ Camera could not be opened on macOS")
+
+        print("✅ Camera opened successfully")
+
+        # Set resolution
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 
-        # thresholds (you can tweak later)
-        self.EAR_THRESHOLD = 0.32        # eyes considered closed when EAR < this
-        self.CLOSED_EYES_SECONDS = 1.0   # how long to be considered drowsy
-        self.BLINK_MAX_DURATION = 1.2    # max duration for blink
+        # thresholds
+        self.EAR_THRESHOLD = 0.32
+        self.CLOSED_EYES_SECONDS = 1.0
+        self.BLINK_MAX_DURATION = 1.2
 
         # state variables
         self.blink_count = 0
@@ -46,22 +60,19 @@ class DrowsinessDetector:
             "status": "No face",
         }
 
-        # history for analytics
-        self.history = []  # list of {"timestamp", "ear", "blinkRate", "eyeClosureDuration", "status"}
+        self.history = []
 
-    # read a new frame and update last_frame
     def _read_frame(self):
         ok, frame = self.cap.read()
         if not ok:
+            print("⚠️ Frame grab failed")
             return None
         self.last_frame = frame
         return frame
 
-    # for /video_feed to call
     def get_frame(self):
         return self._read_frame()
 
-    # for /metrics: always read a fresh frame
     def get_metrics(self):
         frame = self._read_frame()
         if frame is None:
@@ -76,7 +87,6 @@ class DrowsinessDetector:
 
         landmarks = results.multi_face_landmarks[0].landmark
 
-        # EAR calculation indices
         left_idx = [33, 160, 158, 133, 153, 144]
         right_idx = [263, 387, 385, 362, 380, 373]
 
@@ -89,7 +99,6 @@ class DrowsinessDetector:
 
         now = time.time()
 
-        # Eye logic
         if ear < self.EAR_THRESHOLD:
             if self.eye_closed_start is None:
                 self.eye_closed_start = now
@@ -105,7 +114,6 @@ class DrowsinessDetector:
         elapsed_minutes = max((now - self.start_time) / 60.0, 1e-6)
         blink_rate_per_min = self.blink_count / elapsed_minutes
 
-        # Status logic
         if self.eye_closure_duration > self.CLOSED_EYES_SECONDS:
             self.status = "Drowsy"
         elif self.eye_closure_duration > 0.2:
@@ -124,8 +132,6 @@ class DrowsinessDetector:
         self._record_metrics(metrics)
         return metrics
 
-    # ---------- Analytics helpers ----------
-
     def _record_metrics(self, metrics: dict):
         entry = {
             "timestamp": time.time(),
@@ -135,7 +141,6 @@ class DrowsinessDetector:
             "status": metrics["status"],
         }
         self.history.append(entry)
-        # keep only last 600 points
         if len(self.history) > 600:
             self.history = self.history[-600:]
 
@@ -161,15 +166,14 @@ class DrowsinessDetector:
         drowsy_events = sum(1 for h in self.history if h["status"] == "Drowsy")
         eyes_closed_events = sum(1 for h in self.history if h["status"] == "Eyes closed")
 
-        formatted_history = []
-        for h in self.history:
-            formatted_history.append(
-                {
-                    "time": time.strftime("%H:%M:%S", time.localtime(h["timestamp"])),
-                    "ear": h["ear"],
-                    "status": h["status"],
-                }
-            )
+        formatted_history = [
+            {
+                "time": time.strftime("%H:%M:%S", time.localtime(h["timestamp"])),
+                "ear": h["ear"],
+                "status": h["status"],
+            }
+            for h in self.history
+        ]
 
         return {
             "summary": {
